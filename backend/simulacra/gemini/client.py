@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from simulacra.schema.model import SCHEMA_VERSION, SimModel
 
-MODEL_NAME = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+MODEL_NAME = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash")
 
 _SYSTEM_PROMPT = """You are the model-generation engine for Simulacra, a simulation environment.
 

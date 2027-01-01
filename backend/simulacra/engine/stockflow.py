@@ -32,7 +32,8 @@ class StockState:
     id: str
     level: float
     capacity: float | None
-    min_level: float = 0.0
+    floor: float = 0.0          # lowest level the stock may drain to
+    min_level: float = 0.0      # lowest level observed (metric)
     history: list[tuple[float, float]] = field(default_factory=list)
 
 
@@ -83,9 +84,10 @@ def run_stock_flow(
             capacity = v.capacity
             if capacity is None and v.bounds:
                 capacity = v.bounds.get("max")
+            floor = float(v.bounds.get("min", 0.0)) if v.bounds else 0.0
             stocks[v.id] = StockState(
                 id=v.id, level=level, capacity=capacity,
-                min_level=float(v.bounds.get("min", 0.0)) if v.bounds else 0.0,
+                floor=floor, min_level=level,
             )
 
     if not stocks:
@@ -140,28 +142,26 @@ def run_stock_flow(
             else:  # outflow
                 allow_unmet = bool(rule.parameters.get("allow_unmet", False))
                 if st.level >= amount or allow_unmet:
-                    actual = min(amount, st.level) if not allow_unmet else amount
                     if allow_unmet:
                         unmet[sid] += max(0.0, amount - st.level)
                         actual = amount
-                    st.level = max(st.min_level, st.level - actual)
+                    else:
+                        actual = min(amount, st.level)
+                    st.level = max(st.floor, st.level - actual)
                     outflow_totals[sid] += actual
                 else:
                     unmet[sid] += amount - st.level
-                    st.level = st.min_level
-                    outflow_totals[sid] += st.level  # drained remainder approx
+                    drained = st.level - st.floor
+                    st.level = st.floor
+                    outflow_totals[sid] += max(0.0, drained)
 
         for st in stocks.values():
             if st.capacity is not None:
                 st.level = min(st.level, st.capacity)
-            st.min_level = min(st.min_level, st.level) if step == 0 else st.min_level
+            st.level = max(st.level, st.floor)
+            st.min_level = min(st.min_level, st.level)
             if step % sample_every == 0 or step == steps - 1:
                 st.history.append((round(now, 6), round(st.level, 6)))
-        for st in stocks.values():
-            if step == 0:
-                st.min_level = st.level
-            else:
-                st.min_level = min(st.min_level, st.level)
 
     metrics: dict[str, Any] = {}
     horizon = end - t

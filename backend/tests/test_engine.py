@@ -9,6 +9,7 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
 django.setup()
 
 from simulacra.engine.discrete import run_discrete_event
+from simulacra.engine.stockflow import run_stock_flow
 from simulacra.schema.model import SimModel
 from simulacra.validation.validators import validate_model
 
@@ -88,6 +89,59 @@ def test_validation_rejects_unsupported_event():
     result = validate_model(m)
     assert not result.valid
     assert any(i.code == "unsupported_event" for i in result.issues)
+
+
+def energy_model():
+    return SimModel.model_validate({
+        "name": "Microgrid", "domain": "energy", "simulation_type": "stock_flow",
+        "time": {"start": 0, "end": 24, "unit": "hour", "resolution": 0.25},
+        "variables": [
+            {"id": "battery", "name": "Battery", "type": "number", "value": 10,
+             "unit": "kWh", "role": "stock", "capacity": 20},
+            {"id": "solar_a", "name": "Solar A", "type": "number", "value": 6, "unit": "kW"},
+            {"id": "solar_b", "name": "Solar B", "type": "number", "value": 4, "unit": "kW"},
+            {"id": "demand", "name": "Demand", "type": "number", "value": 10, "unit": "kW"},
+        ],
+        "rules": [
+            {"id": "in_a", "rule_type": "stock_inflow", "source": "battery",
+             "parameters": {"rate": {"variable": "solar_a"}, "active_hours": [8, 18]}},
+            {"id": "in_b", "rule_type": "stock_inflow", "source": "battery",
+             "parameters": {"rate": {"variable": "solar_b"}, "active_hours": [8, 18]}},
+            {"id": "out_d", "rule_type": "stock_outflow", "source": "battery",
+             "parameters": {"rate": {"variable": "demand"}, "active_hours": [8, 18],
+                            "allow_unmet": True}},
+        ],
+        "metrics": [], "assumptions": [],
+    })
+
+
+def test_stockflow_balanced():
+    m = energy_model()
+    assert validate_model(m).valid
+    r = run_stock_flow(m, seed=1)
+    assert r.status == "completed"
+    assert r.metrics["final_level.battery"] == 10.0
+
+
+def test_stockflow_unmet_demand():
+    m = energy_model()
+    r = run_stock_flow(m, {"solar_b": 0}, seed=1)
+    assert r.metrics["final_level.battery"] == 0.0
+    assert r.metrics["unmet.battery"] == 30.0
+
+
+def test_stockflow_reproducible():
+    m = energy_model()
+    assert run_stock_flow(m, seed=7).metrics == run_stock_flow(m, seed=7).metrics
+
+
+def test_stockflow_rejects_non_stock_source():
+    data = energy_model().model_dump()
+    data["rules"][0]["source"] = "solar_a"  # a parameter, not a stock
+    m = SimModel.model_validate(data)
+    result = validate_model(m)
+    assert not result.valid
+    assert any(i.code == "bad_stock_ref" for i in result.issues)
 
 
 def test_schema_rejects_bad_version():
