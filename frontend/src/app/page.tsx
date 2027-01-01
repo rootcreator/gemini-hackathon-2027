@@ -97,7 +97,38 @@ export default function Home() {
       return;
     }
     if (modelJson && model) {
-      // interpret as a modification instruction
+      const lower = text.toLowerCase();
+      const latestRun = altRun ?? baselineRun;
+
+      // intent: explain the latest run
+      if (/\b(explain|why|what happened|summar|interpret|walk me through|breakdown)\b/.test(lower)) {
+        if (!latestRun) {
+          pushMsg({ role: "assistant", content: "No run yet — run the baseline first." });
+          return;
+        }
+        pushMsg({ role: "user", content: text });
+        setBusy(true);
+        try {
+          const res = await api.explain(latestRun.id);
+          pushMsg({ role: "assistant", content: res.explanation });
+        } catch {
+          pushMsg({ role: "assistant", content: "Explanation unavailable." });
+        } finally {
+          setBusy(false);
+        }
+        return;
+      }
+
+      // intent: run a simulation
+      if (/\b(run|simulate|execute)\b/.test(lower)) {
+        pushMsg({ role: "user", content: text });
+        const target = /scenario|alternative|what if/i.test(lower) && altScenario ? altScenario : baselineScenario;
+        const which = target && target === altScenario ? "alt" : "baseline";
+        await handleRun(target?.overrides_json ?? {}, target?.name ?? "baseline", which);
+        return;
+      }
+
+      // otherwise: interpret as a modification instruction
       const currentModel = model;
       setBusy(true); setError(null);
       pushMsg({ role: "user", content: text });
@@ -121,7 +152,8 @@ export default function Home() {
     }
     pendingRef.current = { description: text, answers: [] };
     await handleGenerate(text);
-  }, [pendingQuestions, modelJson, model, ensureWorkspace, pushMsg, handleGenerate]);
+  }, [pendingQuestions, modelJson, model, ensureWorkspace, pushMsg, handleGenerate,
+      handleRun, altRun, baselineRun, altScenario, baselineScenario]);
 
   const handleRun = useCallback(async (overrides: Record<string, unknown>, name: string, which: "baseline" | "alt") => {
     const m = model;
