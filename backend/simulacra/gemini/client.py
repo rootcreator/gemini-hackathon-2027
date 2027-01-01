@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from simulacra.schema.model import SCHEMA_VERSION, SimModel
 
-MODEL_NAME = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash")
+MODEL_NAME = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 _SYSTEM_PROMPT = """You are the model-generation engine for Simulacra, a simulation environment.
 
@@ -35,13 +35,19 @@ Rules:
 - simulation_type is usually "discrete_event". For accumulation/depletion
   systems (energy storage, inventory, budgets, tanks) use "stock_flow" instead.
 - In stock_flow models: declare stocks as variables with "role":"stock",
-  "value"=initial level, optional "capacity". Move quantity with rules
-  stock_inflow/stock_outflow: source=<stock var id>, parameters.rate is a
-  number or {"variable":"<var_id>"}, optional "active_hours":[start,end]
-  (model time units) and "efficiency". Outflows support "allow_unmet":true
-  to track unmet demand. Metrics can use source "final_level.<stock_id>",
-  "min_level.<stock_id>", "history.<stock_id>".
+  "value"=initial level, optional "capacity". Every stock_inflow and
+  stock_outflow rule's "source" MUST be the exact id of a role="stock"
+  variable. Move quantity with rules stock_inflow/stock_outflow:
+  parameters.rate is a number or {"variable":"<var_id>"}, optional
+  "active_hours":[start,end] (model time units) and "efficiency".
+  Outflows support "allow_unmet":true to track unmet demand. Metrics can
+  use source "final_level.<stock_id>", "min_level.<stock_id>",
+  "history.<stock_id>".
 - time.end must cover the described operating period.
+- UNITS MATTER: flow rates are multiplied by the simulation time step. If a
+  rate is "per hour" (kW, deliveries/hour, units/hour), set time.unit="hour"
+  and resolution in hours (e.g. 0.25). Never mix per-hour rates with
+  minute-resolution time — that inflates flows 60x.
 
 Schema (version %s):
 {
@@ -120,7 +126,10 @@ def _generate(prompt: str, system: str | None = None, json_mode: bool = True) ->
         kwargs["config"] = config
     if system:
         kwargs["config"] = {**(kwargs.get("config") or {}), "system_instruction": system}
-    resp = client.models.generate_content(**kwargs)
+    try:
+        resp = client.models.generate_content(**kwargs)
+    except Exception as e:
+        raise GeminiUnavailable(f"Gemini request failed: {str(e)[:300]}") from e
     text = getattr(resp, "text", None)
     if not text:
         raise GeminiUnavailable("Gemini returned an empty response")
@@ -137,26 +146,50 @@ def _parse_json(text: str) -> Any:
 
 
 def generate_model(description: str, answers: list[str] | None = None) -> tuple[SimModel | None, list[str], str | None]:
-    """NL description -> (model, clarification questions, raw error)."""
+    """NL description -> (model, clarification questions, raw error).
+
+    Includes one validation-repair pass: if the generated model fails
+    semantic/execution validation, the issues are fed back to Gemini once.
+    """
+    from simulacra.validation.validators import validate_model
+
     prompt = f"System description:\n{description}\n"
     if answers:
         prompt += "\nUser clarifications:\n" + "\n".join(f"- {a}" for a in answers) + "\n"
     try:
         raw = _generate(_SYSTEM_PROMPT + "\n\n" + prompt)
         data = _parse_json(raw)
-        return SimModel.model_validate(data), [], None
+        model = SimModel.model_validate(data)
     except (json.JSONDecodeError, ValidationError) as e:
-        # one repair attempt
+        # one repair attempt for malformed JSON / schema errors
         try:
             repair = _generate(
                 "The following JSON failed schema validation. Fix it and return "
                 "only valid JSON.\nError: " + str(e)[:2000] + "\n\nJSON:\n" + raw)
             data = _parse_json(repair)
-            return SimModel.model_validate(data), [], None
+            model = SimModel.model_validate(data)
         except Exception as e2:
             return None, [], f"model generation failed: {e2}"
     except GeminiUnavailable as e:
         return None, [], str(e)
+
+    # validation-repair pass
+    result = validate_model(model)
+    if not result.valid:
+        issues_text = "\n".join(f"- {i.message} (path: {i.path})" for i in result.issues)
+        try:
+            fix_prompt = (
+                "This simulation model JSON failed validation. Fix ALL issues and "
+                "return only corrected JSON.\n\nIssues:\n" + issues_text +
+                "\n\nModel JSON:\n" + json.dumps(model.model_dump())[:12000])
+            fixed_raw = _generate(_SYSTEM_PROMPT + "\n\n" + fix_prompt)
+            fixed = SimModel.model_validate(_parse_json(fixed_raw))
+            if validate_model(fixed).valid:
+                model = fixed
+        except Exception:
+            pass  # keep original model; caller sees validation issues
+
+    return model, [], None
 
 
 def clarification_questions(description: str, draft: dict | None = None) -> list[str]:

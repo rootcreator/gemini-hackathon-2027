@@ -22,9 +22,21 @@ All work on this project is new work created during the hackathon window
   input, MediaPipe gesture recognition (point/pinch/open-palm).
 - Engine tests pass (determinism, queueing, overrides, validation).
 
+- Added stock-and-flow engine (`engine/stockflow.py`): time-stepped stocks,
+  inflows/outflows with rates, active_hours windows, efficiency, allow_unmet
+  tracking, capacity/floor clamping, level histories. Fixed a floor/min-level
+  conflation bug found via microgrid test.
+- Validation now enforces per-type rule sets and stock-reference integrity.
+- Gemini client: switched default model to gemini-3.5-flash-lite (free tier),
+  added unit-consistency prompt rules and a validation-repair pass that feeds
+  semantic/execution issues back to Gemini once.
+- Verified live: delivery prompt → valid discrete_event model; microgrid
+  prompt → valid stock_flow model with sensible energy balance results.
+- Wrote docs/POST_HACKATHON.md: full post-hackathon product architecture
+  (layered stack, domain template library, engine/platform roadmap, pricing
+  hypotheses, risks, 5-phase roadmap).
+
 ## Pending
 
-- GEMINI_API_KEY required (Google AI Studio, free tier).
-- End-to-end test with real Gemini calls.
 - Deployment target TBD (Render/Railway/Fly/VPS).
 - Demo video + submission materials.

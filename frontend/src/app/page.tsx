@@ -134,7 +134,13 @@ export default function Home() {
       if (which === "baseline") setBaselineScenario(scenario); else setAltScenario(scenario);
       const run = await api.createRun(scenario.id, 42);
       if (which === "baseline") setBaselineRun(run); else setAltRun(run);
-      pushMsg({ role: "assistant", content: `Run complete (${name}): ${JSON.stringify(run.results.metrics)}` });
+      const ignored = run.results.ignored_overrides ?? [];
+      pushMsg({
+        role: ignored.length ? "system" : "assistant",
+        content: ignored.length
+          ? `Run complete (${name}), but these overrides matched nothing: ${ignored.join(", ")}. Use exact ids like "consultation_room.capacity" or a variable id.`
+          : `Run complete (${name}): ${JSON.stringify(run.results.metrics)}`,
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : "run failed");
     } finally {

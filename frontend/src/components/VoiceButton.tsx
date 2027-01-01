@@ -28,11 +28,15 @@ export default function VoiceButton({
   disabled?: boolean;
 }) {
   const [listening, setListening] = useState(false);
+  const [supported, setSupported] = useState(false);
   const recRef = useRef<SpeechRecognition | null>(null);
-  const supported = typeof window !== "undefined" &&
-    ("SpeechRecognition" in window || "webkitSpeechRecognition" in window);
 
-  useEffect(() => () => recRef.current?.stop(), []);
+  useEffect(() => {
+    setSupported(
+      "SpeechRecognition" in window || "webkitSpeechRecognition" in window
+    );
+    return () => recRef.current?.stop();
+  }, []);
 
   const toggle = () => {
     if (!supported) return;

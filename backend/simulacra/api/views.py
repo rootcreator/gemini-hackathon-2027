@@ -153,13 +153,24 @@ class RunViewSet(viewsets.ReadOnlyModelViewSet):
                             status=status.HTTP_422_UNPROCESSABLE_ENTITY)
 
         result = run_model(model, scenario.overrides_json, seed=seed)
+
+        # report which override keys actually matched model elements
+        known_ids = ({e.id for e in model.entities}
+                     | {r.id for r in model.resources}
+                     | {v.id for v in model.variables})
+        ignored = [k for k in scenario.overrides_json
+                   if str(k).split(".")[0] not in known_ids]
+
         run = SimulationRun.objects.create(
             scenario=scenario, model_version=scenario.model.model_version,
             engine_version=result.engine_version, seed=seed,
             configuration=request.data.get("configuration", {}),
             status=result.status if result.status != "completed_with_pending" else "completed",
-            results={"metrics": result.metrics, "timeline": result.timeline},
-            warnings=result.warnings,
+            results={"metrics": result.metrics, "timeline": result.timeline,
+                     "ignored_overrides": ignored},
+            warnings=result.warnings + (
+                [f"ignored overrides (no matching element): {', '.join(ignored)}"]
+                if ignored else []),
         )
         return Response(SimulationRunSerializer(run).data, status=status.HTTP_201_CREATED)
 
