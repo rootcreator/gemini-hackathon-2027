@@ -13,11 +13,12 @@ function classify(lm: Array<{ x: number; y: number }>): Gesture {
   const wrist = lm[0];
   const tips = [8, 12, 16, 20];
   const pips = [6, 10, 14, 18];
-  const extended = tips.filter((t, i) => dist(lm[t], wrist) > dist(lm[pips[i]], wrist) * 1.15);
-  const pinch = dist(lm[4], lm[8]) < 0.05;
+  const extended = tips.filter((t, i) => dist(lm[t], wrist) > dist(lm[pips[i]], wrist) * 1.02);
+  const pinch = dist(lm[4], lm[8]) < 0.08;
   if (pinch) return "pinch";
-  if (extended.length >= 4) return "open_palm";
+  if (extended.length >= 3) return "open_palm";
   if (extended.length === 1 && extended[0] === 8) return "point";
+  if (extended.length === 2 && extended.includes(8)) return "point";
   return "none";
 }
 

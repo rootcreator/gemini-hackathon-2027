@@ -20,25 +20,116 @@ export default function Home() {
   const [messages, setMessages] = useState<ChatMessage[]>([
     { role: "assistant", content: "Describe a system to simulate — e.g. 'A clinic has 4 rooms, patients arrive every 10 minutes, each consult takes 15 minutes.'" },
   ]);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [pendingQuestions, setPendingQuestions] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const pendingRef = useRef<{ description: string; answers: string[] } | null>(null);
+  const messagesRef = useRef<ChatMessage[]>([]);
+  const workspaceRef = useRef<Workspace | null>(null);
+
+  useEffect(() => { workspaceRef.current = workspace; }, [workspace]);
+
+  const pushMsg = useCallback((m: ChatMessage) => {
+    const next = [...messagesRef.current, m];
+    messagesRef.current = next;
+    setMessages(next);
+    const ws = workspaceRef.current;
+    if (ws) api.updateWorkspaceChat(ws.id, next).catch(() => {});
+  }, []);
+
+  const restoreWorkspace = useCallback(async (ws: Workspace, silent = false) => {
+    setWorkspace(ws);
+    setModel(null); setModelJson(null);
+    setBaselineScenario(null); setAltScenario(null);
+    setBaselineRun(null); setAltRun(null);
+    try {
+      const state = await api.getWorkspaceState(ws.id);
+      const log = state.workspace.chat_log;
+      const restored = log && log.length
+        ? log
+        : [{ role: "assistant" as const, content: "Describe a system to simulate — e.g. 'A clinic has 4 rooms, patients arrive every 10 minutes, each consult takes 15 minutes.'" }];
+      messagesRef.current = restored;
+      setMessages(restored);
+      const latest = state.models[0];
+      if (!latest) {
+        if (!silent) pushMsg({ role: "assistant", content: `Workspace "${ws.name}" is empty — describe a system to begin.` });
+        return;
+      }
+      setModel(latest); setModelJson(latest.model_json);
+      const mScen = state.scenarios.filter((s) => s.model === latest.id);
+      const base = mScen.find((s) => s.name === "baseline")
+        ?? mScen.find((s) => Object.keys(s.overrides_json).length === 0)
+        ?? mScen[0];
+      const alt = mScen.find((s) => s.id !== base?.id && Object.keys(s.overrides_json).length > 0);
+      if (base) { setBaselineScenario(base); setBaselineRun(base.runs[0] ?? null); }
+      if (alt) { setAltScenario(alt); setAltRun(alt.runs[0] ?? null); }
+      if (!silent) {
+        pushMsg({ role: "assistant", content: `Resumed "${latest.model_json.name}" (v${latest.model_version}) with ${mScen.length} scenario(s).` });
+      }
+    } catch {
+      if (!silent) pushMsg({ role: "assistant", content: "Couldn't restore workspace state." });
+    }
+  }, [pushMsg]);
 
   useEffect(() => {
     (async () => {
       try {
-        const ws = await api.createWorkspace("Untitled simulation");
-        setWorkspace(ws);
+        let list = await api.listWorkspaces();
+        setWorkspaces(list);
+        if (list.length === 0) {
+          const ws = await api.createWorkspace("Untitled simulation");
+          list = [ws, ...list];
+          setWorkspaces(list);
+          setWorkspace(ws);
+        } else {
+          // resume the most recently updated workspace
+          const ws = [...list].sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
+          await restoreWorkspace(ws);
+        }
       } catch (e) {
         setError(`Backend unreachable: ${e instanceof Error ? e.message : e}. Start Django on :8000.`);
       }
     })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const pushMsg = useCallback((m: ChatMessage) =>
-    setMessages((prev) => [...prev, m]), []);
+  const switchWorkspace = useCallback(async (id: string) => {
+    if (id === "__new__") {
+      const ws = await api.createWorkspace(`Simulation ${new Date().toLocaleDateString()}`);
+      setWorkspaces((prev) => [ws, ...prev]);
+      setMessages([{ role: "assistant", content: "New workspace. Describe a system to simulate." }]);
+      await restoreWorkspace(ws, true);
+      return;
+    }
+    const ws = workspaces.find((w) => w.id === id);
+    if (ws) {
+      setMessages([{ role: "assistant", content: `Switching to "${ws.name}"…` }]);
+      await restoreWorkspace(ws);
+    }
+  }, [workspaces, restoreWorkspace]);
+
+  const deleteWorkspace = useCallback(async () => {
+    if (!workspace) return;
+    if (!confirm(`Delete workspace "${workspace.name}" and all its models, scenarios and runs?`)) return;
+    try {
+      await api.deleteWorkspace(workspace.id);
+      const rest = workspaces.filter((w) => w.id !== workspace.id);
+      setWorkspaces(rest);
+      if (rest.length === 0) {
+        const ws = await api.createWorkspace("Untitled simulation");
+        setWorkspaces([ws]);
+        setMessages([{ role: "assistant", content: "Previous workspace deleted. New workspace ready." }]);
+        await restoreWorkspace(ws, true);
+      } else {
+        setMessages([{ role: "assistant", content: `Deleted "${workspace.name}".` }]);
+        await restoreWorkspace(rest[0]);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "delete failed");
+    }
+  }, [workspace, workspaces, restoreWorkspace]);
 
   const ensureWorkspace = useCallback(async () => {
     if (workspace) return workspace;
@@ -54,6 +145,10 @@ export default function Home() {
     try {
       const ws = await ensureWorkspace();
       const res = await api.generateModel(ws.id, description, answers);
+      if (res.workspace && res.workspace.name !== ws.name) {
+        setWorkspace(res.workspace);
+        setWorkspaces((prev) => prev.map((w) => (w.id === ws.id ? res.workspace : w)));
+      }
       setModel(res.model);
       setModelJson(res.model.model_json);
       setBaselineScenario(null); setAltScenario(null);
@@ -72,6 +167,31 @@ export default function Home() {
       setBusy(false);
     }
   }, [ensureWorkspace, pushMsg]);
+
+  const handleRun = useCallback(async (overrides: Record<string, unknown>, name: string, which: "baseline" | "alt") => {
+    const m = model;
+    if (!m) return;
+    setBusy(true); setError(null);
+    try {
+      // create or reuse scenario
+      const existing = which === "baseline" ? baselineScenario : altScenario;
+      const scenario = existing ?? await api.createScenario(m.id, name, overrides);
+      if (which === "baseline") setBaselineScenario(scenario); else setAltScenario(scenario);
+      const run = await api.createRun(scenario.id, 42);
+      if (which === "baseline") setBaselineRun(run); else setAltRun(run);
+      const ignored = run.results.ignored_overrides ?? [];
+      pushMsg({
+        role: ignored.length ? "system" : "assistant",
+        content: ignored.length
+          ? `Run complete (${name}), but these overrides matched nothing: ${ignored.join(", ")}. Use exact ids like "consultation_room.capacity" or a variable id.`
+          : `Run complete (${name}): ${JSON.stringify(run.results.metrics)}`,
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "run failed");
+    } finally {
+      setBusy(false);
+    }
+  }, [model, baselineScenario, altScenario, pushMsg]);
 
   const handleSend = useCallback(async (text: string) => {
     if (pendingQuestions.length > 0) {
@@ -155,31 +275,6 @@ export default function Home() {
   }, [pendingQuestions, modelJson, model, ensureWorkspace, pushMsg, handleGenerate,
       handleRun, altRun, baselineRun, altScenario, baselineScenario]);
 
-  const handleRun = useCallback(async (overrides: Record<string, unknown>, name: string, which: "baseline" | "alt") => {
-    const m = model;
-    if (!m) return;
-    setBusy(true); setError(null);
-    try {
-      // create or reuse scenario
-      const existing = which === "baseline" ? baselineScenario : altScenario;
-      const scenario = existing ?? await api.createScenario(m.id, name, overrides);
-      if (which === "baseline") setBaselineScenario(scenario); else setAltScenario(scenario);
-      const run = await api.createRun(scenario.id, 42);
-      if (which === "baseline") setBaselineRun(run); else setAltRun(run);
-      const ignored = run.results.ignored_overrides ?? [];
-      pushMsg({
-        role: ignored.length ? "system" : "assistant",
-        content: ignored.length
-          ? `Run complete (${name}), but these overrides matched nothing: ${ignored.join(", ")}. Use exact ids like "consultation_room.capacity" or a variable id.`
-          : `Run complete (${name}): ${JSON.stringify(run.results.metrics)}`,
-      });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "run failed");
-    } finally {
-      setBusy(false);
-    }
-  }, [model, baselineScenario, altScenario, pushMsg]);
-
   const handleExplain = useCallback(async (run: Run) => {
     try {
       const res = await api.explain(run.id);
@@ -204,9 +299,25 @@ export default function Home() {
           <h1 className="text-lg font-semibold">Simulacra</h1>
           <p className="text-xs text-zinc-500">Describe a system. Explore what happens.</p>
         </div>
-        <div className="text-xs text-zinc-500">
-          {workspace ? `workspace ${workspace.id.slice(0, 8)}` : "connecting…"}
-          {modelJson ? ` · model v${model?.model_version}` : ""}
+        <div className="flex items-center gap-2 text-xs text-zinc-400">
+          <select
+            value={workspace?.id ?? ""}
+            onChange={(e) => switchWorkspace(e.target.value)}
+            className="max-w-56 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-zinc-200"
+          >
+            {workspaces.map((w) => (
+              <option key={w.id} value={w.id}>{w.name}</option>
+            ))}
+            <option value="__new__">+ New workspace…</option>
+          </select>
+          <button
+            onClick={deleteWorkspace}
+            className="rounded border border-zinc-700 px-2 py-1 text-zinc-400 hover:border-red-700 hover:text-red-400"
+            title="Delete current workspace"
+          >
+            Delete
+          </button>
+          {modelJson && <span className="text-zinc-500">· model v{model?.model_version}</span>}
         </div>
       </header>
 

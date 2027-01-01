@@ -25,6 +25,24 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
     queryset = Workspace.objects.all()
     serializer_class = WorkspaceSerializer
 
+    @action(detail=True, methods=["get"])
+    def state(self, request, pk=None):
+        """Full restorable state: workspace + latest models + scenarios + runs."""
+        ws = self.get_object()
+        models = ws.models.order_by("-model_version")[:20]
+        model_ids = [m.id for m in models]
+        scenarios = (Scenario.objects.filter(model_id__in=model_ids)
+                     .select_related("model").prefetch_related("runs")
+                     .order_by("-created_at")[:50])
+        return Response({
+            "workspace": WorkspaceSerializer(ws).data,
+            "models": SimulationModelSerializer(models, many=True).data,
+            "scenarios": [{
+                **ScenarioSerializer(s).data,
+                "runs": SimulationRunSerializer(s.runs.all()[:10], many=True).data,
+            } for s in scenarios],
+        })
+
 
 class ModelViewSet(viewsets.ModelViewSet):
     queryset = SimulationModel.objects.select_related("workspace").all()
@@ -112,8 +130,14 @@ class GenerateModelView(APIView):
             model_version=version, model_json=model.model_dump(),
             source_description=description,
         )
+        placeholder = {"", "untitled", "untitled simulation", "new workspace"}
+        if (workspace.name.strip().lower() in placeholder
+                or workspace.name.startswith("Simulation ")):
+            workspace.name = (model.name or description).strip()[:80]
+            workspace.save(update_fields=["name", "updated_at"])
         return Response({
             "model": SimulationModelSerializer(record).data,
+            "workspace": WorkspaceSerializer(workspace).data,
             "valid": vresult.valid,
             "issues": vresult.errors(),
             "questions": questions,
