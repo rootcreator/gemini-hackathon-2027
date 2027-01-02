@@ -26,7 +26,7 @@ export default function GestureButton({
   onGesture,
   disabled,
 }: {
-  onGesture: (g: Gesture) => void;
+  onGesture: (g: Gesture, normPoint?: { x: number; y: number }) => void;
   disabled?: boolean;
 }) {
   const [active, setActive] = useState(false);
@@ -35,7 +35,6 @@ export default function GestureButton({
   const streamRef = useRef<MediaStream | null>(null);
   const landmarkerRef = useRef<{ close: () => void } | null>(null);
   const rafRef = useRef<number>(0);
-  const lastSent = useRef(0);
   const startingRef = useRef(false);
 
   const stop = () => {
@@ -87,11 +86,8 @@ export default function GestureButton({
         const lm = res.landmarks?.[0];
         const g = lm ? classify(lm as Array<{ x: number; y: number }>) : "none";
         setGesture(g);
-        const now = Date.now();
-        if (g !== "none" && now - lastSent.current > 1500) {
-          lastSent.current = now;
-          onGesture(g);
-        }
+        const normPoint = lm?.[8] ? { x: lm[8].x, y: lm[8].y } : undefined;
+        onGesture(g, normPoint);
         rafRef.current = requestAnimationFrame(loop);
       };
       loop();

@@ -185,12 +185,19 @@ def run_discrete_event(
                 warnings.append(f"interval event {ev.id} lacks interval; skipped")
                 continue
             t = model.time.start
-            per_firing = int(ev.parameters.get("count", 1))
+            per_firing = min(int(ev.parameters.get("count", 1)), 1000)
+            firings = 0
             while t <= model.time.end:
                 push(t, "model_event",
                      {"event": {**ev.model_dump(),
                                 "parameters": {**ev.parameters, "count": per_firing}}})
                 t += float(interval)
+                firings += 1
+                if firings >= MAX_EVENTS // 4:
+                    warnings.append(
+                        f"interval event {ev.id} exceeds scheduling cap "
+                        f"({MAX_EVENTS // 4} firings); schedule truncated")
+                    break
         elif ev.trigger.type == "at_time":
             at = ev.trigger.at if ev.trigger.at is not None else model.time.start
             push(float(at), "model_event", {"event": ev.model_dump()})
@@ -270,11 +277,13 @@ def run_discrete_event(
     processed = 0
     peak_queue = 0
 
+    truncated = False
     while queue:
         ev = heapq.heappop(queue)
         processed += 1
         if processed > max_events:
             warnings.append(f"event limit {max_events} reached; run truncated")
+            truncated = True
             break
         if ev.time > model.time.end:
             break
@@ -378,8 +387,8 @@ def run_discrete_event(
                 metrics[m.id] = None
                 warnings.append(f"metric {m.id!r} could not be computed from engine outputs")
 
-    status = "completed"
-    if len(instances) and completed == 0 and any(i.state != "done" for i in instances.values()):
+    status = "truncated" if truncated else "completed"
+    if not truncated and len(instances) and completed == 0 and any(i.state != "done" for i in instances.values()):
         status = "completed_with_pending" if metrics["final_queue_length"] else status
 
     return RunResult(status=status, metrics=metrics, timeline=timeline,

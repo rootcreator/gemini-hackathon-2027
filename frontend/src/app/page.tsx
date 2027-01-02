@@ -8,6 +8,7 @@ import ModelCanvas from "@/components/ModelCanvas";
 import ExperimentPanel from "@/components/ExperimentPanel";
 import VoiceButton from "@/components/VoiceButton";
 import GestureButton from "@/components/GestureButton";
+import InspectorPanel, { type InspectorTarget } from "@/components/InspectorPanel";
 
 export default function Home() {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
@@ -253,17 +254,25 @@ export default function Home() {
 
       // otherwise: interpret as a modification instruction
       const currentModel = model;
+      const instr = selectedId
+        ? `${text} (target model element id: ${selectedId})`
+        : text;
       setBusy(true); setError(null);
       pushMsg({ role: "user", content: text });
       try {
-        const res = await api.interpret(currentModel.id, text, "text");
+        const res = await api.interpret(currentModel.id, instr, "text");
         if (res.valid && res.patched_model) {
-          // persist as new model version via patch endpoint for canonical storage
-          const patched = await api.patchModel(currentModel.id, text);
+          // persist the exact validated proposal as a new model version —
+          // no second Gemini call
+          const patched = await api.createModelRecord(
+            currentModel.workspace, res.patched_model,
+            `patch of v${currentModel.model_version}: ${text}`);
           setModel(patched); setModelJson(patched.model_json);
           pushMsg({ role: "assistant", content: `Applied change → model v${patched.model_version}.` });
         } else {
-          pushMsg({ role: "assistant", content: "That change couldn't be applied as a valid model patch." });
+          const detail = (res.issues as Array<{ message?: string }> | undefined)
+            ?.map((i) => i.message).filter(Boolean).join("; ");
+          pushMsg({ role: "assistant", content: `That change couldn't be applied as a valid model patch.${detail ? ` ${detail}` : ""}` });
         }
       } catch (e) {
         setError(e instanceof Error ? e.message : "interpret failed");
@@ -276,7 +285,7 @@ export default function Home() {
     pendingRef.current = { description: text, answers: [] };
     await handleGenerate(text);
   }, [pendingQuestions, modelJson, model, ensureWorkspace, pushMsg, handleGenerate,
-      handleRun, altRun, baselineRun, altScenario, baselineScenario]);
+      handleRun, altRun, baselineRun, altScenario, baselineScenario, selectedId]);
 
   const handleExplain = useCallback(async (run: Run) => {
     try {
@@ -286,6 +295,75 @@ export default function Home() {
       pushMsg({ role: "assistant", content: "Explanation unavailable." });
     }
   }, [pushMsg]);
+
+  const handleInspectorApply = useCallback(async (instruction: string) => {
+    if (!model) return;
+    setBusy(true); setError(null);
+    pushMsg({ role: "user", content: instruction });
+    try {
+      const patched = await api.patchModel(model.id, instruction);
+      setModel(patched); setModelJson(patched.model_json);
+      pushMsg({ role: "assistant", content: `Applied → model v${patched.model_version}.` });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "patch failed");
+      pushMsg({ role: "assistant", content: `Couldn't apply: ${e instanceof Error ? e.message : e}` });
+    } finally {
+      setBusy(false);
+    }
+  }, [model, pushMsg]);
+
+  const gestureCursorRef = useRef<HTMLDivElement | null>(null);
+  const canvasAreaRef = useRef<HTMLDivElement | null>(null);
+  const lastGestureNode = useRef<string | null>(null);
+  const lastGestureKind = useRef<string>("none");
+
+  const handleGesture = useCallback((g: string, norm?: { x: number; y: number }) => {
+    const cursor = gestureCursorRef.current;
+    const area = canvasAreaRef.current;
+    if (!cursor || !area) return;
+    if (g === "none" || !norm) {
+      cursor.style.display = "none";
+      lastGestureNode.current = null;
+      lastGestureKind.current = "none";
+      return;
+    }
+    // map normalized fingertip coords onto the canvas area
+    const r = area.getBoundingClientRect();
+    const cx = r.left + norm.x * r.width;
+    const cy = r.top + norm.y * r.height;
+    cursor.style.display = "block";
+    cursor.style.transform = `translate(${cx}px, ${cy}px)`;
+
+    if (g === "point" || g === "open_palm") {
+      const hit = document.elementFromPoint(cx, cy);
+      const nodeId = hit?.closest?.(".react-flow__node[data-id]")?.getAttribute("data-id") ?? null;
+      if (nodeId && nodeId !== lastGestureNode.current) {
+        lastGestureNode.current = nodeId;
+        setSelectedId(nodeId);
+        pushMsg({ role: "system", content: `Gesture target: "${nodeId}". Now say or type the change, e.g. "double its capacity".` });
+      }
+    }
+    if (g !== lastGestureKind.current && g !== "none") {
+      lastGestureKind.current = g;
+      if (g === "pinch") {
+        pushMsg({ role: "system", content: "Pinch detected — combine with an instruction, e.g. pinch + \"halve the arrival rate\"." });
+      }
+    }
+  }, [pushMsg]);
+
+  const selectedTarget = useMemo<InspectorTarget | null>(() => {
+    if (!modelJson || !selectedId) return null;
+    const pools: Array<[InspectorTarget["kind"], Array<Record<string, unknown>>]> = [
+      ["entity", modelJson.entities as unknown as Array<Record<string, unknown>>],
+      ["resource", modelJson.resources as unknown as Array<Record<string, unknown>>],
+      ["variable", modelJson.variables as unknown as Array<Record<string, unknown>>],
+    ];
+    for (const [kind, arr] of pools) {
+      const item = arr.find((x) => x.id === selectedId);
+      if (item) return { kind, id: selectedId, item };
+    }
+    return null;
+  }, [modelJson, selectedId]);
 
   const metricsKeys = useMemo(() => {
     const keys = new Set<string>();
@@ -337,26 +415,31 @@ export default function Home() {
           extraControls={
             <>
               <VoiceButton onTranscript={(t) => handleSend(t)} disabled={busy} />
-              <GestureButton
-                disabled={busy}
-                onGesture={(g) =>
-                  pushMsg({ role: "system", content: `Gesture detected: ${g}. Combine with a spoken instruction, e.g. point + "reduce vehicle capacity to 2".` })
-                }
-              />
+              <GestureButton onGesture={handleGesture} disabled={busy} />
             </>
           }
         />
 
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className="min-h-0 flex-1">
-            {modelJson ? (
-              <ModelCanvas model={modelJson} selectedId={selectedId} onSelect={setSelectedId} />
-            ) : (
-              <div className="flex h-full items-center justify-center text-zinc-600">
-                <p className="max-w-sm text-center text-sm">
-                  Your generated model will appear here as an editable graph.
-                </p>
-              </div>
+          <div className="flex min-h-0 flex-1">
+            <div ref={canvasAreaRef} className="relative min-w-0 flex-1">
+              {modelJson ? (
+                <ModelCanvas model={modelJson} selectedId={selectedId} onSelect={setSelectedId} />
+              ) : (
+                <div className="flex h-full items-center justify-center text-zinc-600">
+                  <p className="max-w-sm text-center text-sm">
+                    Your generated model will appear here as an editable graph.
+                  </p>
+                </div>
+              )}
+            </div>
+            {selectedTarget && (
+              <InspectorPanel
+                target={selectedTarget}
+                busy={busy}
+                onApplyToModel={(instr) => handleSend(instr)}
+                onRunScenario={(overrides, name) => handleRun(overrides, name, "alt")}
+              />
             )}
           </div>
           <ExperimentPanel
@@ -370,6 +453,12 @@ export default function Home() {
           />
         </div>
       </div>
+
+      {/* gesture cursor overlay */}
+      <div
+        ref={gestureCursorRef}
+        className="pointer-events-none fixed left-0 top-0 z-50 hidden h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-purple-400 bg-purple-400/30"
+      />
     </div>
   );
 }

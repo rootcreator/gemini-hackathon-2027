@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: simulacra-api
+    runtime: python
+    rootDir: backend
+    plan: free
+    buildCommand: pip install -r ../requirements.txt && python manage.py collectstatic --noinput && python manage.py migrate --noinput
+    startCommand: gunicorn config.wsgi --workers 2 --threads 2 --timeout 120 --bind 0.0.0.0:$PORT
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.7"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: simulacra-db
+          property: connectionString
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: DEBUG
+        value: "0"
+      # Update to https://<your-app>.vercel.app after the frontend deploys
+      - key: ALLOWED_HOSTS
+        value: simulacra-api.onrender.com
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+
+databases:
+  - name: simulacra-db
+    plan: free
+    databaseName: simulacra
+    user: simulacra

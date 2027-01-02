@@ -6,7 +6,9 @@ from simulacra.models import Interaction, Scenario, SimulationModel, SimulationR
 class WorkspaceSerializer(serializers.ModelSerializer):
     class Meta:
         model = Workspace
-        fields = ["id", "name", "description", "chat_log", "created_at", "updated_at"]
+        fields = ["id", "name", "description", "chat_log", "owner",
+                  "created_at", "updated_at"]
+        read_only_fields = ["owner"]
 
 
 class SimulationModelSerializer(serializers.ModelSerializer):

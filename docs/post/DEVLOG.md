@@ -40,3 +40,27 @@ All work on this project is new work created during the hackathon window
 
 - Deployment target TBD (Render/Railway/Fly/VPS).
 - Demo video + submission materials.
+
+## 2027-01-01 (cont.) — hardening + deploy prep
+
+- Workspace persistence: chat_log per workspace, workspace list/switch/
+  delete, state restore endpoint; workspaces auto-name from model name.
+- Fixed engine multi-stage flows: multiple resource_queue rules on one
+  entity now form an ordered pipeline (triage -> consult), with per-stage
+  queue waits. Fixed utilization to accumulate unit-time (was wall-clock).
+- Fixed intent routing ("results"/"explain" no longer trigger patches),
+  React Flow nodeTypes warning, gesture landmarker leak, 204 JSON parse.
+- Security pass: SECRET_KEY/DEBUG/ALLOWED_HOSTS/CORS from env, /health
+  endpoint, anon+expensive rate throttling, per-client workspace ownership
+  (X-Simulacra-Client header, legacy unowned rows still visible).
+- Removed duplicate Gemini patch call: interpret now runs full validation
+  and the frontend persists the exact proposal (one Gemini call per edit).
+- Wired clarification_questions into first-time generation.
+- Truncated runs now report status "truncated"; interval-event scheduling
+  capped; stockflow warns when a stock has both inflow+outflow (ordering
+  convention documented).
+- Added InspectorPanel: click a canvas node to edit fields, apply to model
+  or run as scenario override. Gesture point now drives an on-canvas cursor
+  that selects nodes for the next instruction.
+- Deploy config: render.yaml (Django+gunicorn+WhiteNoise+free Postgres via
+  DATABASE_URL), Vercel for frontend, updated .env.example, frontend README.

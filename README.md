@@ -22,12 +22,20 @@ Built for the Google DeepMind × Cerebral Valley New Year Virtual Hackathon
 Core principle: **Gemini constructs the model. The engine calculates the
 outcome. The user controls the experiment.**
 
+## Documentation
+
+- [docs/README.md](docs/README.md) — index
+- [docs/SETUP.md](docs/SETUP.md) — local dev, env vars, tests, Render + Vercel deploy
+- [docs/USAGE.md](docs/USAGE.md) — end-user guide (no technical background needed)
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — schema, validation, engines, API
+- `docs/post/` — dev log, PRD notes, post-hackathon roadmap
+
 ## Quick start
 
 ```bash
 # backend
 python -m venv .venv && .venv/Scripts/activate   # Windows
-pip install django djangorestframework pydantic google-genai python-dotenv django-cors-headers
+pip install -r requirements.txt
 cd backend
 python manage.py migrate
 python manage.py runserver 8000
@@ -48,6 +56,17 @@ Open http://localhost:3000.
 ```bash
 cd backend && python tests/test_engine.py
 ```
+
+## Deployment
+
+- **Backend → Render** (free tier): `render.yaml` at repo root defines the
+  web service + free Postgres. Set `GEMINI_API_KEY`, `CORS_ALLOWED_ORIGINS`
+  (your Vercel URL) in the Render dashboard; `ALLOWED_HOSTS` defaults to the
+  `onrender.com` domain.
+- **Frontend → Vercel**: import repo, Root Directory = `frontend`, set
+  `NEXT_PUBLIC_API_URL=https://<api>.onrender.com/api`.
+- Keep the backend awake for judging with a free cron ping (cron-job.org /
+  UptimeRobot) hitting `https://<api>.onrender.com/health/` every ~10 min.
 
 ## Submission notes
 

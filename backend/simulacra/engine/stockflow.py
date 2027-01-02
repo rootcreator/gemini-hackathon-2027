@@ -110,6 +110,13 @@ def run_stock_flow(
         else:
             warnings.append(f"rule type {rule.rule_type!r} ignored by stock-flow engine")
 
+    both = ({r.source for r in flows if r.rule_type == "stock_inflow"}
+            & {r.source for r in flows if r.rule_type == "stock_outflow"})
+    for sid in sorted(both):
+        warnings.append(
+            f"stock {sid!r} has both inflow and outflow rules; inflows are "
+            "applied before outflows within each time step")
+
     dt = float(model.time.resolution or 1.0)
     t = float(model.time.start)
     end = float(model.time.end)

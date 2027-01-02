@@ -189,7 +189,11 @@ def generate_model(description: str, answers: list[str] | None = None) -> tuple[
         except Exception:
             pass  # keep original model; caller sees validation issues
 
-    return model, [], None
+    # ask clarifying questions only on the initial generation — once the
+    # user has answered, regenerate without re-asking
+    questions = [] if answers else clarification_questions(
+        description, model.model_dump())
+    return model, questions, None
 
 
 def clarification_questions(description: str, draft: dict | None = None) -> list[str]:

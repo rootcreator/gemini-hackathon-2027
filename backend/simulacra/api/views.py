@@ -7,6 +7,7 @@ from django.shortcuts import get_object_or_404
 from pydantic import ValidationError
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -21,9 +22,25 @@ from .serializers import (InteractionSerializer, ScenarioSerializer,
                           WorkspaceSerializer)
 
 
+def _owner(request) -> str:
+    """Anonymous per-browser owner id sent by the frontend."""
+    return (request.headers.get("X-Simulacra-Client") or "anonymous")[:64]
+
+
+def _owners(request) -> list[str]:
+    """Owner ids visible to this request: own + legacy unowned rows."""
+    return [_owner(request), ""]
+
+
 class WorkspaceViewSet(viewsets.ModelViewSet):
     queryset = Workspace.objects.all()
     serializer_class = WorkspaceSerializer
+
+    def get_queryset(self):
+        return Workspace.objects.filter(owner__in=_owners(self.request))
+
+    def perform_create(self, serializer):
+        serializer.save(owner=_owner(self.request))
 
     @action(detail=True, methods=["get"])
     def state(self, request, pk=None):
@@ -48,8 +65,15 @@ class ModelViewSet(viewsets.ModelViewSet):
     queryset = SimulationModel.objects.select_related("workspace").all()
     serializer_class = SimulationModelSerializer
 
+    def get_queryset(self):
+        return (SimulationModel.objects
+                .select_related("workspace")
+                .filter(workspace__owner__in=_owners(self.request)))
+
     def perform_create(self, serializer):
         workspace = serializer.validated_data["workspace"]
+        if workspace.owner not in _owners(self.request):
+            raise PermissionDenied("workspace not owned by this client")
         latest = workspace.models.order_by("-model_version").first()
         version = (latest.model_version + 1) if latest else 1
         serializer.save(schema_version=SCHEMA_VERSION, model_version=version)
@@ -103,6 +127,7 @@ class ModelViewSet(viewsets.ModelViewSet):
 
 class GenerateModelView(APIView):
     """NL description -> Gemini -> validated SimModel -> persisted."""
+    throttle_scope = "expensive"
 
     def post(self, request):
         description = request.data.get("description", "").strip()
@@ -114,7 +139,8 @@ class GenerateModelView(APIView):
         if not workspace_id:
             return Response({"error": "workspace is required"},
                             status=status.HTTP_400_BAD_REQUEST)
-        workspace = get_object_or_404(Workspace, pk=workspace_id)
+        workspace = get_object_or_404(
+            Workspace, pk=workspace_id, owner__in=_owners(request))
 
         model, questions, err = gemini.generate_model(description, answers)
         if model is None:
@@ -148,8 +174,14 @@ class ScenarioViewSet(viewsets.ModelViewSet):
     queryset = Scenario.objects.select_related("model").all()
     serializer_class = ScenarioSerializer
 
+    def get_queryset(self):
+        return (Scenario.objects.select_related("model")
+                .filter(model__workspace__owner__in=_owners(self.request)))
+
     def perform_create(self, serializer):
         model = serializer.validated_data["model"]
+        if model.workspace.owner not in _owners(self.request):
+            raise PermissionDenied("model not owned by this client")
         latest = model.scenarios.order_by("-revision").first()
         serializer.save(revision=(latest.revision + 1) if latest else 1)
 
@@ -158,10 +190,16 @@ class RunViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = SimulationRun.objects.select_related("scenario__model").all()
     serializer_class = SimulationRunSerializer
 
+    def get_queryset(self):
+        return (SimulationRun.objects.select_related("scenario__model")
+                .filter(scenario__model__workspace__owner__in=_owners(self.request)))
+
     def create(self, request, *args, **kwargs):
         scenario_id = request.data.get("scenario")
         seed = int(request.data.get("seed", 42))
-        scenario = get_object_or_404(Scenario, pk=scenario_id)
+        scenario = get_object_or_404(
+            Scenario.objects.select_related("model"), pk=scenario_id,
+            model__workspace__owner__in=_owners(request))
         try:
             model = SimModel.model_validate(scenario.model.model_json)
         except ValidationError as e:
@@ -228,6 +266,7 @@ class CompareView(APIView):
 
 class AssistantInterpretView(APIView):
     """Natural-language command -> proposed patch (not applied)."""
+    throttle_scope = "expensive"
 
     def post(self, request):
         model_id = request.data.get("model")
@@ -236,7 +275,9 @@ class AssistantInterpretView(APIView):
         if not model_id or not instruction:
             return Response({"error": "model and instruction are required"},
                             status=status.HTTP_400_BAD_REQUEST)
-        record = get_object_or_404(SimulationModel, pk=model_id)
+        record = get_object_or_404(
+            SimulationModel.objects.select_related("workspace"), pk=model_id,
+            workspace__owner__in=_owners(request))
         try:
             ops = gemini.propose_patch(record.model_json, instruction)
         except Exception as e:
@@ -244,10 +285,13 @@ class AssistantInterpretView(APIView):
                             status=status.HTTP_502_BAD_GATEWAY)
         patched = gemini.apply_patch(record.model_json, ops.get("operations", []))
         try:
-            SimModel.model_validate(patched)
-            valid = True
-        except ValidationError:
+            new_model = SimModel.model_validate(patched)
+            vresult = validate_model(new_model)
+            valid = vresult.valid
+            issues = vresult.errors()
+        except ValidationError as e:
             valid = False
+            issues = e.errors()
         interaction = Interaction.objects.create(
             workspace=record.workspace, input_type=input_type,
             content=instruction,
@@ -255,14 +299,19 @@ class AssistantInterpretView(APIView):
             action_status="proposed",
         )
         return Response({"interaction_id": str(interaction.id), "valid": valid,
+                         "issues": issues,
                          "operations": ops.get("operations", []),
                          "patched_model": patched if valid else None})
 
 
 class AssistantExplainView(APIView):
+    throttle_scope = "expensive"
+
     def post(self, request):
         run_id = request.data.get("run")
-        run = get_object_or_404(SimulationRun.objects.select_related("scenario__model"), pk=run_id)
+        run = get_object_or_404(
+            SimulationRun.objects.select_related("scenario__model"), pk=run_id,
+            scenario__model__workspace__owner__in=_owners(request))
         model = run.scenario.model.model_json
         summary = {
             "name": model.get("name"), "domain": model.get("domain"),
