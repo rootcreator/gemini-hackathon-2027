@@ -5,9 +5,6 @@ import ReactFlow, { Background, Controls, type Node, type Edge } from "reactflow
 import "reactflow/dist/style.css";
 import type { SimModel } from "@/lib/types";
 
-const nodeTypes = {};
-const edgeTypes = {};
-
 export default function ModelCanvas({
   model,
   selectedId,
@@ -63,8 +60,6 @@ export default function ModelCanvas({
         edges={edges}
         onNodeClick={(_, n) => onSelect(n.id)}
         onPaneClick={() => onSelect(null)}
-        nodeTypes={nodeTypes}
-        edgeTypes={edgeTypes}
         fitView
         proOptions={{ hideAttribution: true }}
       >

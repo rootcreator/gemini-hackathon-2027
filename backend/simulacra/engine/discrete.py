@@ -38,6 +38,9 @@ class EntityInstance:
     service_start: float = 0.0
     departure_time: float = 0.0
     resource_id: str | None = None
+    stage: int = 0
+    wait_time: float = 0.0
+    queued_since: float | None = None
 
 
 @dataclass
@@ -118,15 +121,15 @@ def run_discrete_event(
     queues: dict[str, list[str]] = {r.id: [] for r in model.resources}
     service_times: dict[str, float] = {}  # instance_id -> service duration
 
-    # resource_queue rules: entity -> resource
-    queue_rules: dict[str, str] = {}
-    service_duration: dict[str, float] = {}
+    # resource_queue rules: entity -> ordered list of (resource, duration)
+    # stages. Multiple rules on the same entity form a sequential pipeline
+    # (e.g. triage nurse -> consultation room).
+    queue_stages: dict[str, list[tuple[str, float]]] = {}
     for rule in model.rules:
         if rule.rule_type == "resource_queue" and rule.source and rule.resource:
-            queue_rules[rule.source] = rule.resource
-            service_duration[rule.source] = float(
-                rule.parameters.get("service_duration",
-                                    rule.parameters.get("duration", 1.0)))
+            dur = float(rule.parameters.get("service_duration",
+                                          rule.parameters.get("duration", 1.0)))
+            queue_stages.setdefault(rule.source, []).append((rule.resource, dur))
 
     # --- schedule initial arrivals ---------------------------------------
     queue: list[SimEvent] = []
@@ -194,17 +197,18 @@ def run_discrete_event(
 
     # --- helpers ----------------------------------------------------------
     def try_allocate(inst: EntityInstance, t: float) -> bool:
-        rid = queue_rules.get(inst.entity_id)
-        if rid is None:
+        stages = queue_stages.get(inst.entity_id)
+        if not stages:
             # no resource needed → straight to service
             dur = float(inst.attributes.get("duration",
-                         inst.attributes.get("service_time",
-                         service_duration.get(inst.entity_id, 1.0))))
-            dur = _sample(None, rng, dur)
-            push(t + dur, "depart", {"instance_id": inst.instance_id})
+                         inst.attributes.get("service_time", 1.0)))
             inst.state = "in_service"
             inst.service_start = t
+            service_times[inst.instance_id] = (
+                service_times.get(inst.instance_id, 0.0) + dur)
+            push(t + dur, "depart", {"instance_id": inst.instance_id})
             return True
+        rid, base_dur = stages[min(inst.stage, len(stages) - 1)]
         res = resources.get(rid)
         if res is None:
             warnings.append(f"rule references unknown resource {rid!r}")
@@ -212,6 +216,8 @@ def run_discrete_event(
         if res.breakdown_until is not None and t < res.breakdown_until:
             queues[rid].append(inst.instance_id)
             inst.state = "queued"
+            if inst.queued_since is None:
+                inst.queued_since = t
             return False
         units_needed = 1 if res.resource_type != "count" else int(
             inst.attributes.get("units", 1))
@@ -222,15 +228,19 @@ def run_discrete_event(
             inst.state = "in_service"
             inst.service_start = t
             inst.resource_id = rid
-            dur = float(inst.attributes.get("duration",
-                         inst.attributes.get("service_time",
-                         service_duration.get(inst.entity_id, 1.0))))
-            dur = _sample(None, rng, dur)
-            service_times[inst.instance_id] = dur
+            dur = float(inst.attributes.get(
+                f"stage_{inst.stage}_duration", base_dur))
+            service_times[inst.instance_id] = (
+                service_times.get(inst.instance_id, 0.0) + dur)
             push(t + dur, "depart", {"instance_id": inst.instance_id})
+            if inst.queued_since is not None:
+                inst.wait_time += t - inst.queued_since
+                inst.queued_since = None
             return True
         queues[rid].append(inst.instance_id)
         inst.state = "queued"
+        if inst.queued_since is None:
+            inst.queued_since = t
         return False
 
     def release_resource(inst: EntityInstance, t: float) -> None:
@@ -270,10 +280,9 @@ def run_discrete_event(
             break
         t = ev.time
 
-        # accumulate busy time for resources
+        # accumulate busy unit-time for resources
         for res in resources.values():
-            if res.in_use > 0:
-                res.busy_time += (t - res.last_change)
+            res.busy_time += res.in_use * (t - res.last_change)
             res.last_change = t
 
         if ev.kind == "arrive":
@@ -283,12 +292,18 @@ def run_discrete_event(
             peak_queue = max(peak_queue, max((len(q) for q in queues.values()), default=0))
         elif ev.kind == "depart":
             inst = instances[ev.payload["instance_id"]]
-            inst.state = "done"
-            inst.departure_time = t
-            completed += 1
-            if inst.service_start > inst.arrival_time:
-                waits.append(inst.service_start - inst.arrival_time)
             release_resource(inst, t)
+            stages = queue_stages.get(inst.entity_id, [])
+            if inst.stage + 1 < len(stages):
+                # finished one stage → advance to the next resource queue
+                inst.stage += 1
+                try_allocate(inst, t)
+            else:
+                inst.state = "done"
+                inst.departure_time = t
+                completed += 1
+                if inst.wait_time > 0:
+                    waits.append(inst.wait_time)
             # entity_departure events handled via model events; departure is terminal
         elif ev.kind == "model_event":
             med = ev.payload["event"]
@@ -328,8 +343,7 @@ def run_discrete_event(
     # finalize busy time
     end_t = model.time.end
     for res in resources.values():
-        if res.in_use > 0:
-            res.busy_time += (end_t - res.last_change)
+        res.busy_time += res.in_use * (end_t - res.last_change)
 
     # --- metrics -----------------------------------------------------------
     metrics: dict[str, Any] = {}
@@ -356,6 +370,8 @@ def run_discrete_event(
             mapped = key_map.get(m.metric_type)
             if mapped:
                 metrics[m.id] = metrics.get(mapped)
+            elif m.metric_type == "utilization" and m.source in resources:
+                metrics[m.id] = metrics[f"utilization.{m.source}"]
             elif m.source in metrics:
                 metrics[m.id] = metrics[m.source]
             else:

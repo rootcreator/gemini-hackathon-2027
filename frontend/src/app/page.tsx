@@ -58,7 +58,10 @@ export default function Home() {
         return;
       }
       setModel(latest); setModelJson(latest.model_json);
-      const mScen = state.scenarios.filter((s) => s.model === latest.id);
+      // scenarios may be attached to an older model version — use the
+      // scenarios of the newest model record that actually has any
+      const scenModel = state.models.find((m) => state.scenarios.some((s) => s.model === m.id)) ?? latest;
+      const mScen = state.scenarios.filter((s) => s.model === scenModel.id);
       const base = mScen.find((s) => s.name === "baseline")
         ?? mScen.find((s) => Object.keys(s.overrides_json).length === 0)
         ?? mScen[0];
@@ -221,7 +224,7 @@ export default function Home() {
       const latestRun = altRun ?? baselineRun;
 
       // intent: explain the latest run
-      if (/\b(explain|why|what happened|summar|interpret|walk me through|breakdown)\b/.test(lower)) {
+      if (/\b(explain|why|what happened|summar|interpret|walk me through|breakdown|results?)\b/.test(lower)) {
         if (!latestRun) {
           pushMsg({ role: "assistant", content: "No run yet — run the baseline first." });
           return;

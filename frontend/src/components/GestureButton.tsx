@@ -33,20 +33,27 @@ export default function GestureButton({
   const [gesture, setGesture] = useState<Gesture>("none");
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const landmarkerRef = useRef<{ close: () => void } | null>(null);
   const rafRef = useRef<number>(0);
   const lastSent = useRef(0);
+  const startingRef = useRef(false);
 
   const stop = () => {
     cancelAnimationFrame(rafRef.current);
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
+    landmarkerRef.current?.close();
+    landmarkerRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
     setActive(false);
     setGesture("none");
   };
 
-  useEffect(() => () => stop(), []);
+  useEffect(() => () => stop(), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const start = async () => {
+    if (active || startingRef.current) return;
+    startingRef.current = true;
     try {
       const { FilesetResolver, HandLandmarker } = await import("@mediapipe/tasks-vision");
       const vision = await FilesetResolver.forVisionTasks(
@@ -62,6 +69,7 @@ export default function GestureButton({
         numHands: 1,
       });
 
+      landmarkerRef.current = landmarker;
       const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 320 } });
       streamRef.current = stream;
       const video = videoRef.current;
@@ -89,6 +97,9 @@ export default function GestureButton({
       loop();
     } catch (e) {
       console.error("gesture init failed", e);
+      stop();
+    } finally {
+      startingRef.current = false;
     }
   };
 
